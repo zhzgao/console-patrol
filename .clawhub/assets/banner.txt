@@ -1,0 +1,22 @@
+# ConsolePatrol
+
+```
+🔍 ConsolePatrol - AI-First Console Error Detector
+
+Usage: console-patrol scan <URL> [OPTIONS]
+
+Options:
+  --routes, -r          Comma-separated routes
+  --router-type, -t     Router type: react, vue, next, vite
+  --auto-discover, -d   Auto-discover routes
+  --frameworks, -f      Frameworks: antd,react,element
+  --wait, -w            Wait time after load (default: 2.0)
+  --screenshot, -s     Capture screenshots on errors
+  --format             Output: json, markdown, all
+  --severity           Min severity: P0, P1, P2
+
+Examples:
+  console-patrol scan http://localhost:3000
+  console-patrol scan http://localhost:3000 --router-type react --auto-discover
+  console-patrol routes http://localhost:3000 --router-type react
+```
