@@ -16,6 +16,8 @@ from . import __version__
 from .patrol import ConsolePatrol
 from .crawler import discover_routes
 from .framework import RouterType
+from .interactor import PageInteractor, MESWorkflow
+from .detector import ConsoleDetector
 
 app = typer.Typer(
     name="console-patrol",
@@ -203,6 +205,164 @@ def scan(
         sys.exit(1)  # Warnings
     else:
         sys.exit(0)
+
+
+@app.command()
+def interact(
+    url: str = typer.Argument(..., help="Base URL to interact with"),
+    workflow: Optional[str] = typer.Option(
+        None, "--workflow", "-w",
+        help="Predefined workflow: mes-floor, mes-office (auto if not specified)"
+    ),
+    login: Optional[str] = typer.Option(
+        None, "--login", "-l",
+        help="Login selector:value pairs (e.g., 'input#username:test,button:Login')"
+    ),
+    wait_time: float = typer.Option(1.5, "--wait", help="Seconds to wait after each interaction"),
+    max_clicks: int = typer.Option(20, "--max-clicks", help="Maximum clicks per page"),
+    output_dir: str = typer.Option("./reports", "--output", "-o"),
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+):
+    """
+    Interactively test a web application by simulating user clicks and form inputs.
+
+    Captures console errors at every interaction step - much deeper than passive scanning.
+
+    Example:
+
+        console-patrol interact http://localhost:3000 --workflow mes-floor
+        console-patrol interact http://localhost:3000 --login "input#username:admin,button:Login"
+    """
+    import asyncio
+    from playwright.async_api import async_playwright
+
+    console.print(Panel.fit(
+        f"[bold cyan]ConsolePatrol Interactive Scan[/bold cyan]\n"
+        f"URL: {url}\n"
+        f"Workflow: {workflow or 'auto-click'}"
+        f"{f' | Login: provided' if login else ''}",
+        border_style="blue",
+    ))
+
+    all_issues = []
+    all_steps = []
+    duration = 0.0
+
+    try:
+        async def _run():
+            nonlocal all_issues, all_steps, duration
+            import time
+            start = time.time()
+
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True)
+                context = await browser.new_context(viewport={"width": 1920, "height": 1080})
+                page = await context.new_page()
+
+                interactor = PageInteractor(page, wait_time=wait_time, max_clicks_per_page=max_clicks)
+
+                if workflow == "mes-floor":
+                    console.print("[cyan]Running MES Floor Terminal workflow...</cyan>")
+                    steps = await MESWorkflow.floor_login_and_workflow(page)
+                elif workflow == "mes-office":
+                    console.print("[cyan]Running MES Office workflow...</cyan>")
+                    steps = await MESWorkflow.office_menu_walkthrough(page)
+                else:
+                    console.print("[cyan]Running auto-click interaction...</cyan>")
+                    steps = await interactor.interact_page()
+
+                all_steps = steps
+                duration = time.time() - start
+
+                # Detect issues from all captured messages
+                detector = ConsoleDetector()
+                all_messages = interactor.get_all_messages()
+
+                for step in steps:
+                    page_issues = detector.detect(step.console_messages)
+                    for issue in page_issues:
+                        issue.page = step.page_url
+                        issue.raw_text = step.console_messages[0].text if step.console_messages else ""
+                        all_issues.append(issue)
+
+                await browser.close()
+
+        asyncio.run(_run())
+
+    except Exception as e:
+        console.print(f"[red]Error:[/red] {e}")
+        sys.exit(1)
+
+    # Print results
+    console.print()
+    error_steps = [s for s in all_steps if not s.success and s.error]
+    steps_with_issues = [s for s in all_steps if s.console_messages]
+
+    summary_table = Table(title="Summary", show_header=False, box=None)
+    summary_table.add_column("Key", style="cyan")
+    summary_table.add_column("Value", style="white")
+    summary_table.add_row("Total Steps", str(len(all_steps)))
+    summary_table.add_row("Duration", f"{duration:.2f}s")
+    summary_table.add_row("Steps with Errors", f"[red]{len(error_steps)}[/red]")
+    summary_table.add_row("Steps with Console", f"[yellow]{len(steps_with_issues)}[/yellow]")
+    console.print(summary_table)
+
+    # Print issue summary
+    if all_issues:
+        console.print()
+        p0 = [i for i in all_issues if i.severity.value == "P0"]
+        p1 = [i for i in all_issues if i.severity.value == "P1"]
+        p2 = [i for i in all_issues if i.severity.value == "P2"]
+
+        if p0:
+            console.print(f"[red]🚨 P0 Fatal: {len(p0)}[/red]")
+        if p1:
+            console.print(f"[yellow]⚠️  P1 Warning: {len(p1)}[/yellow]")
+        if p2:
+            console.print(f"[blue]💡 P2 Hint: {len(p2)}[/blue]")
+
+        issues_table = Table(title="Detected Issues", show_header=True)
+        issues_table.add_column("Severity", style="bold", width=8)
+        issues_table.add_column("Rule ID", style="white", width=28)
+        issues_table.add_column("Message", style="white")
+        issues_table.add_column("Page", style="dim", width=30)
+
+        for issue in sorted(all_issues, key=lambda x: ({"P0": 0, "P1": 1, "P2": 2}.get(x.severity.value, 9))):
+            severity_color = {"P0": "red", "P1": "yellow", "P2": "blue"}.get(issue.severity.value, "white")
+            msg_short = issue.message[:50] + "..." if len(issue.message) > 50 else issue.message
+            issues_table.add_row(
+                f"[{severity_color}]{issue.severity.value}[/{severity_color}]",
+                issue.rule_id,
+                msg_short,
+                issue.page or "-",
+            )
+
+        console.print(issues_table)
+
+        # Show raw console messages that weren't caught by rules
+        uncaught = []
+        caught_texts = {i.raw_text for i in all_issues}
+        for step in steps_with_issues:
+            for msg in step.console_messages:
+                if msg.type in ("error", "warn") and msg.text not in caught_texts:
+                    uncaught.append((step, msg))
+
+        if uncaught and verbose:
+            console.print()
+            console.print("[bold]Uncaught Console Messages:[/bold]")
+            for step, msg in uncaught[:10]:
+                console.print(f"  [{msg.type.upper()}] on {step.page_url}")
+                console.print(f"    {msg.text[:100]}")
+
+    else:
+        console.print(Panel.fit(
+            "[bold green]✅ No console issues detected![/bold green]",
+            border_style="green",
+        ))
+
+    # Exit code
+    has_p0 = any(i.severity.value == "P0" for i in all_issues)
+    sys.exit(2 if has_p0 else (1 if all_issues else 0))
 
 
 @app.command()

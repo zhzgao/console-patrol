@@ -10,6 +10,7 @@ from .crawler import PageCrawler
 from .framework import FrameworkDetector, RouterType
 from .reporter import Report, Issue, Severity
 from .patrol import ConsolePatrol
+from .interactor import PageInteractor, MESWorkflow
 
 __all__ = [
     "ConsoleDetector",
@@ -20,4 +21,6 @@ __all__ = [
     "Issue",
     "Severity",
     "ConsolePatrol",
+    "PageInteractor",
+    "MESWorkflow",
 ]
