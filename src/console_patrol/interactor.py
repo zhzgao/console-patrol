@@ -62,6 +62,26 @@ class PageInteractor:
         'button:has-text("质检")',
         'button:has-text("入库")',
         'button:has-text("出库")',
+        'button:has-text("详情")',
+        'button:has-text("查看")',
+        'button:has-text("新增")',
+        'button:has-text("重置")',
+        'button:has-text("导出")',
+        # Ant Design icon buttons (aria-label on inner span, not button itself)
+        '[aria-label="eye"]',
+        '[aria-label="edit"]',
+        '[aria-label="delete"]',
+        '[aria-label="plus"]',
+        '[aria-label="close"]',
+        '[aria-label="check"]',
+        '[aria-label="search"]',
+        '[aria-label="reload"]',
+        '[aria-label="download"]',
+        '[aria-label="upload"]',
+        '[aria-label="setting"]',
+        '[aria-label="down"]',
+        '[aria-label="up"]',
+        '[aria-label="arrow-right"]',
         # Generic buttons (last resort)
         'button:not([disabled])',
         'a[href]:not([href^="#"]):not([href^="javascript"])',
@@ -182,12 +202,26 @@ class PageInteractor:
         )
 
         try:
-            # Get label text
+            # Get label text - try multiple sources
             try:
                 step.label = await locator.inner_text()
                 step.label = step.label[:50].strip() if step.label else None
             except Exception:
                 pass
+            # Fallback: use aria-label (common for Ant Design icon buttons)
+            if not step.label:
+                try:
+                    step.label = await locator.get_attribute("aria-label")
+                except Exception:
+                    pass
+            # Fallback: use inner aria-label of child elements (tooltip case)
+            if not step.label:
+                try:
+                    child = locator.locator("[aria-label]").first
+                    if await child.count() > 0:
+                        step.label = await child.get_attribute("aria-label")
+                except Exception:
+                    pass
 
             # Capture console state before click
             msg_count_before = len(self._console_messages)
@@ -195,7 +229,8 @@ class PageInteractor:
 
             # Scroll into view and click
             await locator.scroll_into_view_if_needed()
-            await locator.click(timeout=3000)
+            # Use force=True for icon buttons that may have zero size in headless
+            await locator.click(timeout=3000, force=True)
 
             # Wait for potential console errors
             await self.page.wait_for_timeout(self.wait_time * 1000)
@@ -263,7 +298,7 @@ class PageInteractor:
             msg_count_before = len(self._console_messages)
             locator = self.page.locator(selector)
             await locator.scroll_into_view_if_needed()
-            await locator.click(timeout=int(timeout))
+            await locator.click(timeout=int(timeout), force=True)
             await self.page.wait_for_timeout(self.wait_time * 1000)
             step.console_messages = self._console_messages[msg_count_before:]
             step.success = True
